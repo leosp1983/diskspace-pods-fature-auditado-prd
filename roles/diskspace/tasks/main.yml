@@ -1,0 +1,56 @@
+- name: logando no OpenShift via ansible
+  community.okd.openshift_auth:
+    host: https://openshift.example.local:8443
+    username: "{{userocp}}"
+    password: "{{passocp}}"
+    validate_certs: no
+  register: openshift_auth_results
+
+- name: listando os pods com status Running
+  kubernetes.core.k8s_info:
+    host: https://openshift.example.local:8443
+    validate_certs: no
+    api_key: "{{openshift_auth_results.openshift_auth.api_key}}"
+    kind: Pod
+    namespace: fature-auditado-prd
+    name: amq76-amq-0
+    field_selectors:
+      - status.phase==Running
+  register: pod_list
+
+- name: Logando no Openshift via shell
+  ansible.builtin.shell: |
+    oc login https://openshift.example.local:8443 --token={{openshift_auth_results.openshift_auth.api_key}}
+
+- name: Externalizando os volumes dos pods
+  ansible.builtin.shell: oc exec -it {{item.1}}  -n {{item.0}} -- df -h
+  with_together:
+    - "{{pod_list | json_query('resources[*].metadata.namespace')}}"
+    - "{{pod_list | json_query('resources[*].metadata.name')}}"
+  register: diskspace
+  ignore_errors: yes
+
+- name: Fazendo logout do OpenShift via shell
+  ansible.builtin.shell: oc logout
+
+- name: Fazendo logout do OpenShift via ansible
+  community.okd.openshift_auth:
+    host: https://openshift.example.local:8443
+    validate_certs: no
+    api_key: "{{ openshift_auth_results.openshift_auth.api_key }}"
+    state: absent
+
+- mail:
+    host: mailrelay-prd.example.local
+    port: 587
+    from: "infraestrutura@example.com"
+    to: "cco@example.com"
+    cc: "ld-equipe-devops@example.com"
+    subject: "Alerta semanal de espaço projeto-({{item.item[0]}}) Pod-({{item.item[1]}})"
+    body: |
+      'Espaço utilizado pelo AMQ do projeto-({{item.item[0]}})
+
+       {{item.stdout_lines[7] | to_nice_yaml}}'
+  with_items: "{{diskspace.results}}"
+  loop_control:
+    label: "{{item.item}}"
